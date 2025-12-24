@@ -4,73 +4,40 @@ on:
   push:
     branches: [ "main" ]
 
+# 1. 這是 OIDC 必須新增的權限設定
+permissions:
+  id-token: write   # 這是申請臨時金鑰必備的
+  contents: read    # 讀取程式碼內容
+
 env:
-  # 根據你的圖片提取的資訊
-  AWS_REGION: ap-northeast-1                   
-  ECR_REPOSITORY: cjc102-10-ecr-repo            
-  
-  # 以下請根據你的 ECS 實際設定填寫 (若尚未建立，請先到 ECS 頁面確認名稱)
-  ECS_SERVICE: cjc102-10-service                # 請填寫你的 ECS 服務名稱
-  ECS_CLUSTER: cjc102-10-cluster                # 請填寫你的 ECS 叢集名稱
-  CONTAINER_NAME: wordpress                     # Task Definition 中定義的容器名稱
-  TASK_DEFINITION_NAME: cjc102-10-task          # Task Definition 的家族名稱
+  AWS_REGION: ap-northeast-1
+  ECR_REPOSITORY: cjc102-10-ecr-repo
+  # 2. 將你剛建立的角色 ARN 放在這裡
+  AWS_ROLE_ARN: arn:aws:iam::754515738597:role/GitHubActionsServiceRole
 
 jobs:
   deploy:
-    name: Build and Deploy
     runs-on: ubuntu-latest
-    environment: production
-
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # 1. 登入 AWS
+      # 3. 修改登入 AWS 的方式 (移除 Access Key)
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
-          aws-access-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
-          aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
+          role-to-assume: ${{ env.AWS_ROLE_ARN }}
           aws-region: ${{ env.AWS_REGION }}
 
-      # 2. 登入 Amazon ECR
       - name: Login to Amazon ECR
         id: login-ecr
         uses: aws-actions/amazon-ecr-login@v2
 
-      # 3. 編譯 Docker Image 並推送到 ECR
-      - name: Build, tag, and push image to Amazon ECR
-        id: build-image
+      # ... 後續的 Build 與 Push 步驟保持不變 ...
+      - name: Build, tag, and push image
         env:
           ECR_REGISTRY: ${{ steps.login-ecr.outputs.registry }}
           IMAGE_TAG: ${{ github.sha }}
         run: |
-          # 編譯 Image
           docker build -t $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG .
-          # 推送到 ECR
           docker push $ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG
-          # 輸出 Image URI 供後續步驟使用
-          echo "image=$ECR_REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG" >> $GITHUB_OUTPUT
-
-      # 4. 下載目前的 Task Definition (自動化更新)
-      - name: Download task definition
-        run: |
-          aws ecs describe-task-definition --task-definition ${{ env.TASK_DEFINITION_NAME }} --query taskDefinition > task-definition.json
-
-      # 5. 更新 Task Definition 中的 Image URI
-      - name: Fill in the new image ID in the Amazon ECS task definition
-        id: task-def
-        uses: aws-actions/amazon-ecs-render-task-definition@v1
-        with:
-          task-definition: task-definition.json
-          container-name: ${{ env.CONTAINER_NAME }}
-          image: ${{ steps.build-image.outputs.image }}
-
-      # 6. 部署到 ECS Fargate
-      - name: Deploy Amazon ECS task definition
-        uses: aws-actions/amazon-ecs-deploy-task-definition@v1
-        with:
-          task-definition: ${{ steps.task-def.outputs.task-definition }}
-          service: ${{ env.ECS_SERVICE }}
-          cluster: ${{ env.ECS_CLUSTER }}
-          wait-for-service-stability: true
